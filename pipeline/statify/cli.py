@@ -502,10 +502,12 @@ def _cmd_compute_edge(args: argparse.Namespace) -> int:
     print(f"{result.matched} projection rows matched to a market line and scored for {args.season} {scope}")
     print("match is temporal: the latest prop_lines capture at or before each projection's own generated_at")
     if result.later:
-        print(
-            f"  {result.later} of those had no capture at or before generation and fell back to the"
-            " earliest capture after it"
+        detail = (
+            "were scored against the newest capture, which post-dates them"
+            if args.reprice
+            else "had no capture at or before generation and fell back to the earliest capture after it"
         )
+        print(f"  {result.later} of those {detail}")
     if result.cleared:
         print(
             f"  confidence was cleared with the edge it was derived from. Run:"

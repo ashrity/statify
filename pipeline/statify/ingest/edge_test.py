@@ -456,3 +456,45 @@ def test_a_touchdowns_price_from_an_excluded_book_is_not_used():
         prop_line("RB1", 3, "touchdowns", 0.5, "2026-01-01T00:00:00+00:00", 1, over_odds=-200, book="bovada"),
     ]
     assert edge_updates([proj], lines) == []
+
+
+# --- repricing asks for the newest line, not the least-future one -------------
+
+
+def test_reprice_takes_the_newest_capture_not_the_earliest_after():
+    """The bug this fixes: a reprice re-picked a 3-day-old capture.
+
+    Both captures post-date generation, so the normal path prefers the earliest
+    of them. Repricing wants the current line instead.
+    """
+    proj = projection("WR1", 3, "receiving_yards", 65.0, "2026-01-01T00:00:00+00:00")
+    lines = [
+        prop_line("WR1", 3, "receiving_yards", 55.5, "2026-01-02T00:00:00+00:00", 1),
+        prop_line("WR1", 3, "receiving_yards", 70.5, "2026-01-05T00:00:00+00:00", 2),
+    ]
+    normal = matched_pairs([proj], lines)
+    assert normal[0][1]["id"] == 1
+    repriced = matched_pairs([proj], lines, as_of="2026-01-06T00:00:00+00:00")
+    assert repriced[0][1]["id"] == 2
+
+
+def test_reprice_ignores_a_capture_later_than_as_of():
+    proj = projection("WR1", 3, "receiving_yards", 65.0, "2026-01-01T00:00:00+00:00")
+    lines = [
+        prop_line("WR1", 3, "receiving_yards", 55.5, "2026-01-02T00:00:00+00:00", 1),
+        prop_line("WR1", 3, "receiving_yards", 70.5, "2026-01-09T00:00:00+00:00", 2),
+    ]
+    pairs = matched_pairs([proj], lines, as_of="2026-01-05T00:00:00+00:00")
+    assert pairs[0][1]["id"] == 1
+
+
+def test_reprice_still_flags_a_line_captured_after_generation():
+    proj = projection("WR1", 3, "receiving_yards", 65.0, "2026-01-01T00:00:00+00:00")
+    lines = [prop_line("WR1", 3, "receiving_yards", 55.5, "2026-01-02T00:00:00+00:00", 1)]
+    assert matched_pairs([proj], lines, as_of="2026-01-03T00:00:00+00:00")[0][2] is True
+
+
+def test_reprice_does_not_flag_a_line_captured_before_generation():
+    proj = projection("WR1", 3, "receiving_yards", 65.0, "2026-01-05T00:00:00+00:00")
+    lines = [prop_line("WR1", 3, "receiving_yards", 55.5, "2026-01-02T00:00:00+00:00", 1)]
+    assert matched_pairs([proj], lines, as_of="2026-01-06T00:00:00+00:00")[0][2] is False

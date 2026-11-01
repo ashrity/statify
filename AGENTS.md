@@ -745,6 +745,16 @@ the output names `compute confidence` to re-run. Verified on a 2026 week 7
 scratch copy: 1,224 rows repriced, the 123 belonging to the already-played
 NE @ CHI left untouched with their confidence intact.
 
+**Repricing takes the newest capture, not the earliest after generation.** The
+normal path prefers the least future information, which on a reprice is the
+stale line the row was already matched to. Shipped wrong first and caught on
+2026 week 8: a reprice against a capture taken minutes before kickoff re-picked
+the 3-day-old lines for **222 of 299** still-to-play rows, because both captures
+post-dated generation and the earliest-after rule chose the older one. With the
+fix, 280 of 299 took the fresh capture, the remaining 19 being player/stats the
+new capture had no line for at all. `was_later` is still reported honestly, so a
+repriced row is correctly flagged as not strictly prior.
+
 The mid-week-to-kickoff sequence is therefore:
 
 ```

@@ -202,7 +202,7 @@ def edge_update(projection: dict, prop_line: dict) -> dict:
 
 
 def matched_pairs(
-    projections: list[dict], prop_lines: list[dict]
+    projections: list[dict], prop_lines: list[dict], as_of: str | None = None
 ) -> list[tuple[dict, dict, bool]]:
     """Each projection paired with the line it is scored against.
 
@@ -219,13 +219,21 @@ def matched_pairs(
             if row["book"] in BOOK_PREFERENCE
             and market_value(row, projection["stat_type"]) is not None
         ]
-        match = latest_at_or_before(candidates, projection["generated_at"])
-        was_later = False
-        if match is None:
-            match = earliest_after(candidates, projection["generated_at"])
-            was_later = match is not None
+        if as_of is None:
+            match = latest_at_or_before(candidates, projection["generated_at"])
+            if match is None:
+                match = earliest_after(candidates, projection["generated_at"])
+        else:
+            # Repricing asks for the line as it stands now, so the newest
+            # capture wins outright. The normal path cannot do this: it prefers
+            # the earliest capture after generation, the least future
+            # information, which on a reprice is the stale one it was already
+            # matched to. Measured on 2026 week 8: a reprice against a fresh
+            # capture re-picked the 3-day-old lines for 222 of 299 rows.
+            match = latest_at_or_before(candidates, as_of)
         if match is None:
             continue
+        was_later = match["captured_at"] > projection["generated_at"]
         # The capture instant is settled above; the book is settled here, so a
         # simultaneous capture does not fall to whichever row was inserted first.
         same_instant = [r for r in candidates if r["captured_at"] == match["captured_at"]]
@@ -303,7 +311,7 @@ def load_edges(
 
     prop_lines = [dict(row) for row in conn.execute(PROP_LINES_QUERY, {"season": season}).fetchall()]
 
-    pairs = matched_pairs(projections, prop_lines)
+    pairs = matched_pairs(projections, prop_lines, as_of=utc_now() if reprice else None)
     updates = [edge_update(p, line) for p, line, _ in pairs]
     later = sum(1 for _, _, was_later in pairs if was_later)
     if updates:
