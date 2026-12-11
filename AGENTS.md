@@ -152,6 +152,7 @@ Computed metrics, derived from data already stored rather than fetched:
 - Backtest projections against actual results: `uv run statify compute backtest --season <year> [--week <n>]`
 - Aggregate MAE/RMSE per week: `uv run statify compute accuracy --season <year> [--week <n>]`
 - Weekly refresh, the whole pipeline in one command: `uv run statify refresh --season <year> [--week <n>]`
+- Unattended daily run (what the deploy workflow calls): `uv run statify daily [--season <year>] [--no-props]`
 - Variance and confidence (fills `projections.confidence`): `uv run statify compute confidence --season <year> [--week <n>]`
 - Regression pipeline (Ridge/Lasso, learned matchup/environment weights): `uv run statify compute regression --season <year>`
 - Gradient-boosted model with feature importance/SHAP: `uv run statify compute boosted --season <year>`
@@ -1114,6 +1115,72 @@ There is no combined `Verify` command and no automatic GitHub checks. Until one
 exists, `uv run pytest` plus `npm run build` and `npm run lint` are the automated
 evidence for a change.
 
+## Deployment
+
+The site is a **static export on GitHub Pages**, rebuilt by
+`.github/workflows/site.yml`: https://ashrity.github.io/statify/. `next build`
+renders every page from `data/statify.db` and writes plain files to `out/`, so
+there is no server, and nothing on the site is computed at request time.
+
+| Trigger | What runs |
+| --- | --- |
+| Daily at 15:00 UTC, September to February | `statify daily`, then build and deploy |
+| Push to `master` | build and deploy from the stored database, no pipeline |
+| Manual run (`gh workflow run site.yml`) | either, by its two inputs |
+
+**The database lives on the `data` GitHub release, and that copy is now the
+source of truth**, not the one on a laptop. Each run downloads
+`statify.db.gz`, changes it, and uploads it back, keeping the previous file as
+`statify.prev.db.gz`. A release asset rather than an Actions cache, because
+captured lines cannot be fetched again later and a cache can be evicted. To
+work locally against current data:
+
+```
+gh release download data --pattern statify.db.gz --dir data --clobber
+gunzip -f data/statify.db.gz
+```
+
+Running paid commands locally against a stale copy and then letting the
+workflow run will not merge the two: the workflow never sees local changes.
+
+`ODDS_API_KEY` is a repository secret. The repository is public, so its
+workflow logs are too; `sources/odds_api.py` already keeps the key out of every
+error message, and nothing may print it.
+
+**`statify daily` is the spending policy written down.** Everything free runs
+every day: schedule, roster, injuries, box scores, the whole compute chain,
+backtest, accuracy and `props close`. Lines are the only metered step:
+
+- A week's **first capture** happens on the last daily run before its first
+  kickoff (inside `FIRST_CAPTURE_HOURS`, 30), when books have posted nearly the
+  whole slate. A missed one is retried each day while games remain.
+- A **final capture** happens on the morning of the week's busiest day, only if
+  it would leave the 50-credit floor **plus** the first capture of every later
+  week due before the quota resets on the 1st. On a five-week month that is
+  roughly five first captures and two finals, about 480 of 500 credits.
+- `ingest market` is not run: 2 credits a day is 60 a month to feed an
+  environment multiplier whose coefficient is zero. `refresh` still includes it.
+
+The current week is the earliest week with a game not finished, a game counting
+as finished `GAME_HOURS` (4.5) after kickoff. `lib/projections.ts` repeats that
+rule for the site, so the board rolls over on the first daily build after the
+last game ends. A new week has no lines until its first capture; until then
+`/` shows the last week with lines under a note saying so.
+
+`daily` matches lines for the **current week only**. A past week's inputs keep
+moving (stat corrections, roster changes), which stores new generations for it,
+and matching those would score a projection made after the game. For the same
+reason the board shows, per player and stat, the **latest generation made
+before that player's kickoff**, not simply the latest: measured on 2026 week 8,
+taking the latest generation left 39 of 860 rows, because later generations had
+no edge. `model_error_weekly` still counts every matched generation, so the
+record on a week's board (one row per player and stat) is the cleaner figure
+and will not equal the Accuracy page's.
+
+Scheduled workflows on a public repository are disabled by GitHub after 60 days
+without repository activity. Re-enable it from the Actions tab before each
+season.
+
 ## Conventions
 
 - Server components by default; add `'use client'` only for interactivity,
@@ -1133,12 +1200,25 @@ evidence for a change.
 Routes (confirmed at feature 22, `project-overview.md`'s UI/UX section):
 `/` is the weekly projections board and `/accuracy` is the model's track record
 over time (feature 29). `/player[id]` is still a named placeholder, not built.
-Pages read `lib/db.ts`'s connection directly in async server components
-(`await searchParams`, which is a Promise in this Next.js version); there is no
-API route layer for this data and none is planned.
+Pages read `lib/db.ts`'s connection directly in server components at build
+time; there is no API route layer and, with `output: "export"`, there cannot be
+one. `searchParams` is not available either, which is why filtering moved to
+the browser. A "How the projections work" section sits at the foot of every
+page (`components/HowItWorks.tsx`, rendered from the root layout).
 
-**The board filters by position, stat type and game**, each composing with the
-others through query params (`?position=RB&statType=rushing_yards&game=...`).
+Every week with lines also has its own page at `/week/<season>/<week>/`
+(`generateStaticParams`), reached from the week buttons on the board. Once a
+game is played each row shows the actual result and whether the model's side
+of the line hit, read from `backtest_results` for that exact generation. On a
+mixed board the record shown leaves `touchdowns` out, because "under" on a
+touchdown wins about four times in five whatever the model thinks.
+
+**The board filters by position, stat type, game and result in the browser.**
+`components/board/Board.tsx` is the app's one client component: a static
+export has no server to filter on, so a week's rows are shipped once and
+narrowed with React state. Types and constants it shares with the data layer
+live in `types/board.ts`, which must never import `lib/db.ts`, or
+`better-sqlite3` ends up in the browser bundle.
 The game list comes from `getBoardGames`, which returns only the week's games
 that actually have board rows, in kickoff order, labelled `AWAY @ HOME` with
 the kickoff weekday in **US Eastern** rather than the server's timezone, since
@@ -1193,8 +1273,9 @@ confidence **1.00** off a weekly swing of 0.7 from **2** prior games. 52 of 697
 rows rest on 2 or fewer. A sample-size term in `compute confidence` is a retune
 candidate; until then the row says so.
 
-The disclosure is a native `<details>`/`<summary>`, so the pages stay server
-components with no `'use client'` anywhere in the app. The columns are a CSS
+The disclosure is a native `<details>`/`<summary>`, and the explanation inside
+is rendered only once a row is opened: rendering all 800 up front made a week's
+page 4.5 MB against 2.3 MB. The columns are a CSS
 grid (`BOARD_GRID`, shared by the header and every row) rather than a
 `<table>`, because a `<details>` cannot legally wrap a `<tr>`.
 

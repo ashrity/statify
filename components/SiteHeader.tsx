@@ -31,6 +31,10 @@ export function SiteHeader({ active }: { active: string }) {
               {item.label}
             </Link>
           ))}
+          {/* A plain anchor: the section is on this page, not a route. */}
+          <a href="#how-it-works" className="rounded px-2 py-1 text-muted hover:text-foreground">
+            How it works
+          </a>
         </nav>
       </div>
     </header>

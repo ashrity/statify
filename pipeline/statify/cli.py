@@ -10,6 +10,7 @@ from statify.config import settings
 from statify.db import connection
 from statify.sources import open_meteo
 from statify.ingest.common import utc_now, write, write_all
+from statify.daily import run_daily, season_for
 from statify.refresh import run_refresh
 from statify.ingest import (
     accuracy,
@@ -684,6 +685,26 @@ def _cmd_refresh(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_daily(args: argparse.Namespace) -> int:
+    from datetime import datetime, timezone
+
+    season = args.season or season_for(datetime.now(timezone.utc))
+    outcome = run_daily(season, allow_props=not args.no_props)
+    failed = [r for r in outcome.results if not r.ok]
+
+    print()
+    print(f"daily run for {season}, current week {outcome.week}:")
+    print(f"  lines: {outcome.props}")
+    for result in outcome.results:
+        print(f"  {'ok  ' if result.ok else 'FAIL'} {result.label}")
+        if not result.ok:
+            print(f"       {result.error}")
+    print(f"{len(outcome.results) - len(failed)} of {len(outcome.results)} steps succeeded")
+    # Non-zero so a scheduler shows the run as failed; every later step still
+    # ran, and anything already written stays written.
+    return 1 if failed else 0
+
+
 def _cmd_status(_args: argparse.Namespace) -> int:
     path = settings.db_path
     print(f"database   {path}")
@@ -949,6 +970,15 @@ def build_parser() -> argparse.ArgumentParser:
     refresh_cmd.add_argument("--season", type=int, required=True, help="season year, e.g. 2026")
     refresh_cmd.add_argument("--week", type=int, help="focus the week-capable steps on one week")
     refresh_cmd.set_defaults(func=_cmd_refresh)
+
+    daily_cmd = subcommands.add_parser(
+        "daily", help="unattended run: free data every day, lines when the credit budget allows"
+    )
+    daily_cmd.add_argument("--season", type=int, help="defaults to the season today falls in")
+    daily_cmd.add_argument(
+        "--no-props", action="store_true", help="never capture lines, so nothing is spent"
+    )
+    daily_cmd.set_defaults(func=_cmd_daily)
 
     return parser
 

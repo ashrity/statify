@@ -1,0 +1,121 @@
+name: Update data and deploy site
+
+# One job does both halves so the site can never be built from data older than
+# the run that built it:
+#   schedule / manual run -> refresh the database, then build and deploy
+#   push to master        -> build and deploy from the stored database as is
+#
+# The database is the project's only state (captured lines cannot be fetched
+# again later), so it lives as an asset on the "data" release rather than in a
+# cache that can be evicted.
+
+on:
+  schedule:
+    # 15:00 UTC, in season only. That is mid-morning in the east: before
+    # Thursday night's kickoff and three hours before Sunday's main slate.
+    - cron: "0 15 * 1,2,9,10,11,12 *"
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      pipeline:
+        description: Refresh the data before building
+        type: boolean
+        default: true
+      props:
+        description: Allow a lines capture if one is due (spends Odds API credits)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write # upload the database to the data release
+  pages: write
+  id-token: write
+
+concurrency:
+  # Two runs must never both download, change and re-upload the database.
+  group: site
+  cancel-in-progress: false
+
+env:
+  DATA_TAG: data
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download database
+        id: db
+        run: |
+          mkdir -p data
+          gh release download "$DATA_TAG" --pattern statify.db.gz --dir data
+          cp data/statify.db.gz data/statify.prev.db.gz
+          gunzip data/statify.db.gz
+
+      - uses: astral-sh/setup-uv@v6
+        if: github.event_name == 'schedule' || inputs.pipeline
+
+      - name: Refresh data
+        id: pipeline
+        if: github.event_name == 'schedule' || inputs.pipeline
+        working-directory: pipeline
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          # A fresh runner has no cache anyway; this keeps it that way if one
+          # is ever added, because injuries and rosters change daily.
+          NFLREADPY_CACHE: "off"
+          PROPS_FLAG: ${{ (github.event_name == 'workflow_dispatch' && !inputs.props) && '--no-props' || '' }}
+        run: |
+          uv run statify migrate
+          uv run statify daily $PROPS_FLAG
+
+      - name: Save database
+        # Runs even when a pipeline step failed: every step commits on its own,
+        # and a lines capture that was paid for must not be thrown away.
+        if: always() && steps.db.outcome == 'success' && steps.pipeline.conclusion != 'skipped'
+        run: |
+          # VACUUM INTO writes one consistent file including anything still in
+          # the write-ahead log, which a plain copy of statify.db would miss.
+          python3 -c "import sqlite3; c = sqlite3.connect('data/statify.db'); c.execute(\"VACUUM INTO 'data/upload.db'\"); c.close()"
+          rm -f data/statify.db data/statify.db-wal data/statify.db-shm
+          mv data/upload.db data/statify.db
+          gzip -k data/statify.db
+          # Yesterday's file first, so a bad run can be undone by hand.
+          gh release upload "$DATA_TAG" data/statify.prev.db.gz --clobber
+          gh release upload "$DATA_TAG" data/statify.db.gz --clobber
+
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() && steps.db.outcome == 'success' }}
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build site
+        if: ${{ !cancelled() && steps.db.outcome == 'success' }}
+        env:
+          PAGES_BASE_PATH: /${{ github.event.repository.name }}
+        run: |
+          npm ci
+          npm run build
+
+      - uses: actions/upload-pages-artifact@v3
+        if: ${{ !cancelled() && steps.db.outcome == 'success' }}
+        with:
+          path: out
+
+  deploy:
+    needs: build
+    # The build job is marked failed when a pipeline step fails, but it still
+    # produced a site from a consistent database, so deploy it anyway.
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,5 +1,5 @@
 import { formatOdds } from "@/lib/format";
-import type { BoardRow } from "@/lib/projections";
+import type { BoardRow } from "@/types/board";
 
 export interface ExplainStep {
   /** "×", "−" or "=" shown in front of the row; blank for the first line. */

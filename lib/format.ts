@@ -1,4 +1,4 @@
-import type { StatType } from "@/lib/projections";
+import type { StatType } from "@/types/board";
 
 export const STAT_LABELS: Record<StatType, string> = {
   receiving_yards: "Rec Yards",

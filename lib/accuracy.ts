@@ -1,5 +1,5 @@
 import { getDb } from "@/lib/db";
-import type { StatType } from "@/lib/projections";
+import type { StatType } from "@/types/board";
 
 export interface AccuracyRow {
   season: number;
